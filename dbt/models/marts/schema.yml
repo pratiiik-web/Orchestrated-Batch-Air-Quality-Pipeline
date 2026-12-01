@@ -3,7 +3,36 @@ version: 2
 models:
   - name: dim_city
     description: City dimension with coordinates for the six monitored Indian cities.
+    columns:
+      - name: city_id
+        data_tests:
+          - not_null
+          - unique
+
   - name: fct_air_quality_hourly
     description: Hourly air quality measurements and US AQI category per city in UTC and IST.
+    columns:
+      - name: city_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_city')
+                field: city_id
+      - name: observed_at_utc
+        data_tests:
+          - not_null
+      - name: aqi_category
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - Good
+                  - Moderate
+                  - Unhealthy for Sensitive Groups
+                  - Unhealthy
+                  - Very Unhealthy
+                  - Hazardous
+
   - name: mart_daily_city_aqi
     description: Daily IST summary of average/max PM2.5, US AQI, and unhealthy hours per city.
