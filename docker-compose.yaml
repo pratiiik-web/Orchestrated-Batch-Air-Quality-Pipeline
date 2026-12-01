@@ -134,6 +134,25 @@ services:
       start_period: 5s
     restart: always
 
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "8501:8501"
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/dashboard:/app
+    env_file:
+      - ${ENV_FILE_PATH:-.env}
+    environment:
+      WAREHOUSE_USER: ${WAREHOUSE_USER}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD}
+      WAREHOUSE_HOST: warehouse
+      WAREHOUSE_PORT: "5432"
+      WAREHOUSE_DB: aq
+    depends_on:
+      warehouse:
+        condition: service_healthy
+    restart: always
+
   redis:
     # Redis is limited to 7.2-bookworm due to licencing change
     # https://redis.io/blog/redis-adopts-dual-source-available-licensing/
