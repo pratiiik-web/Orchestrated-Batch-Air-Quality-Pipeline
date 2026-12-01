@@ -1,0 +1,10 @@
+.env
+logs/
+data/
+config/airflow.cfg
+__pycache__/
+*.pyc
+.pytest_cache/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
