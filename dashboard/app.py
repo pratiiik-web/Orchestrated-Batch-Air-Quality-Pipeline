@@ -237,7 +237,7 @@ with col3:
             tooltip=["city_name", "hours_above_100"],
         )
     )
-    st.altair_chart(q3_chart, width="stretch")
+    st.altair_chart(q3_chart, width="stretch") ## hah
 
 with col4:
     st.subheader("Q4. What is the daily PM2.5 trend per city?")
