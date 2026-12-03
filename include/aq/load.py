@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from aq.db import get_warehouse_conn
 from aq.extract import HOURLY_VARIABLES
 
 
@@ -17,9 +18,7 @@ def _to_date(day: dt.date | dt.datetime) -> dt.date:
 
 
 def _get_conn(conn_id: str):
-    from airflow.providers.postgres.hooks.postgres import PostgresHook
-
-    return PostgresHook(postgres_conn_id=conn_id).get_conn()
+    return get_warehouse_conn(conn_id)
 
 
 def payload_to_rows(

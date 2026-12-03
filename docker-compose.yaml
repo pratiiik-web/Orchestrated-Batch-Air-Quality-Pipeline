@@ -103,8 +103,6 @@ x-airflow-common:
       condition: service_healthy
     postgres:
       condition: service_healthy
-    warehouse:
-      condition: service_healthy
 
 services:
   postgres:

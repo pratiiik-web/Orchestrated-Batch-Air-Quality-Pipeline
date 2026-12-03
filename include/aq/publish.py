@@ -1,15 +1,15 @@
 import datetime as dt
 from typing import Any
 
+from aq.db import get_warehouse_conn
+
 
 class AnomalyCheckError(Exception):
     """Raised when candidate mart data is smaller or older than published data."""
 
 
 def _get_conn(conn_id: str):
-    from airflow.providers.postgres.hooks.postgres import PostgresHook
-
-    return PostgresHook(postgres_conn_id=conn_id).get_conn()
+    return get_warehouse_conn(conn_id)
 
 
 def evaluate_anomaly(

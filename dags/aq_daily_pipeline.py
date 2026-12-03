@@ -20,14 +20,20 @@ DBT_CMD_BASE = "/opt/dbt_venv/bin/dbt {subcommand} --project-dir /opt/airflow/db
 
 def _interval_utc_date() -> dt.date:
     ctx = get_current_context()
-    return ctx["data_interval_start"].astimezone(dt.timezone.utc).date()
 
+    interval_start = (
+        ctx.get("data_interval_start")
+        or ctx.get("logical_date")
+        or ctx["dag_run"].run_after
+    )
+
+    return interval_start.astimezone(dt.timezone.utc).date()
 
 @dag(
     dag_id="aq_daily_pipeline",
     schedule="@daily",
     start_date=dt.datetime(2026, 11, 1, tzinfo=dt.timezone.utc),
-    catchup=True,
+    catchup=False,
     max_active_runs=1,
     dagrun_timeout=dt.timedelta(hours=2),
     tags=["aq"],
@@ -53,7 +59,7 @@ def aq_daily_pipeline():
         cities = load_cities(CITIES_PATH)
         run_validate_day(landing_dir=LANDING_DIR, cities=cities, day=day)
 
-    @task(retries=0, depends_on_past=True)
+    @task(retries=2, retry_delay=dt.timedelta(seconds=30))
     def load_raw():
         ctx = get_current_context()
         day = _interval_utc_date()
@@ -66,7 +72,7 @@ def aq_daily_pipeline():
             run_id=ctx["run_id"],
         )
 
-    @task(retries=0)
+    @task(retries=2, retry_delay=dt.timedelta(seconds=30))
     def reconcile_raw():
         day = _interval_utc_date()
         cities = load_cities(CITIES_PATH)
@@ -80,20 +86,22 @@ def aq_daily_pipeline():
     dbt_source_freshness = BashOperator(
         task_id="dbt_source_freshness",
         bash_command=DBT_CMD_BASE.format(subcommand="source freshness"),
-        retries=0,
+        retries=2,
+        retry_delay=dt.timedelta(seconds=30),
     )
 
     dbt_build = BashOperator(
         task_id="dbt_build",
         bash_command=DBT_CMD_BASE.format(subcommand="build"),
-        retries=0,
+        retries=2,
+        retry_delay=dt.timedelta(seconds=20),
     )
 
     @task(retries=0)
     def anomaly_check():
         run_anomaly_check(conn_id=WAREHOUSE_CONN_ID)
 
-    @task(retries=0, depends_on_past=True)
+    @task(retries=2, retry_delay=dt.timedelta(seconds=20))
     def publish():
         ctx = get_current_context()
         run_publish(conn_id=WAREHOUSE_CONN_ID, run_id=ctx["run_id"])

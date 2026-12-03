@@ -10,4 +10,5 @@ aq_pipeline:
       user: "{{ env_var('WAREHOUSE_USER') }}"
       password: "{{ env_var('WAREHOUSE_PASSWORD') }}"
       sslmode: "{{ env_var('WAREHOUSE_SSLMODE', 'prefer') }}"
+      connect_timeout: 15
       threads: 2
