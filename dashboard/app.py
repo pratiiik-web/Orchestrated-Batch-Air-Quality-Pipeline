@@ -1,7 +1,11 @@
 import calendar
 import datetime as dt
 import html
+import ipaddress
+import logging
 import os
+import re
+import socket
 from urllib.parse import quote_plus
 
 import altair as alt
@@ -135,10 +139,35 @@ def _read_db_config() -> dict[str, str]:
     }
 
 
+logger = logging.getLogger(__name__)
+
+
+def _resolve_ipv4_hostaddr(host: str, port: int) -> str | None:
+    """Resolve an IPv4 address for hostnames so libpq avoids unreachable IPv6 routes."""
+    if not host or host.startswith("/"):
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    return infos[0][4][0] if infos else None
+
+
 def _safe_error_message(exc: Exception) -> str:
     """Return a user-facing error message without exposing credentials or connection URIs."""
     if isinstance(exc, DatabaseConfigError):
         return str(exc)
+    detail = str(getattr(exc, "orig", "") or "").strip()
+    if detail:
+        sanitized = re.sub(r"://[^@\s]+@", "://***@", detail)
+        logger.error("Dashboard database error (%s): %s", type(exc).__name__, sanitized)
+    else:
+        logger.error("Dashboard database error (%s)", type(exc).__name__)
     return (
         f"Database query failed ({type(exc).__name__}). "
         "Verify database availability, credentials, SSL mode, and published analytics tables."
@@ -150,9 +179,13 @@ def get_engine():
     cfg = _read_db_config()
     user = quote_plus(cfg["user"])
     password = quote_plus(cfg["password"])
-    connect_args = {"connect_timeout": 10}
+    connect_args = {"connect_timeout": 15}
     if cfg["sslmode"]:
         connect_args["sslmode"] = cfg["sslmode"]
+    hostaddr = _resolve_ipv4_hostaddr(cfg["host"], int(cfg["port"]))
+    if hostaddr:
+        # Keep host in URL for TLS SNI/certificate checks while forcing IPv4 TCP routing.
+        connect_args["hostaddr"] = hostaddr
     return create_engine(
         f"postgresql+psycopg2://{user}:{password}@{cfg['host']}:{cfg['port']}/{cfg['dbname']}",
         pool_pre_ping=True,
