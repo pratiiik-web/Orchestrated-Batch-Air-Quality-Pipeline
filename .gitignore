@@ -1,4 +1,6 @@
 .env
+.streamlit/secrets.toml
+dashboard/.streamlit/secrets.toml
 logs/
 data/
 config/airflow.cfg

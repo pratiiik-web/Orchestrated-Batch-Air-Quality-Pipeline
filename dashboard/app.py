@@ -67,13 +67,100 @@ def fmt_metric(val, decimals: int = 1, suffix: str = "") -> str:
     return f"{formatted} {suffix}".strip() if suffix else formatted
 
 
+class DatabaseConfigError(RuntimeError):
+    """Raised when required database connection settings are missing or invalid."""
+
+
+def _read_db_config() -> dict[str, str]:
+    """Read warehouse settings from Streamlit Secrets first, then environment variables."""
+    secret_db: dict = {}
+    try:
+        if "database" in st.secrets:
+            secret_db = dict(st.secrets["database"])
+    except Exception:
+        secret_db = {}
+
+    def _get(key: str, default: str | None = None) -> str | None:
+        val = secret_db.get(key)
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+        env_val = os.environ.get(key)
+        if env_val is not None and env_val.strip() != "":
+            return env_val.strip()
+        return default
+
+    host = _get("WAREHOUSE_HOST", "warehouse")
+    port = _get("WAREHOUSE_PORT", "5432")
+    dbname = _get("WAREHOUSE_DB", "aq")
+    user = _get("WAREHOUSE_USER")
+    password = _get("WAREHOUSE_PASSWORD")
+
+    missing = [
+        name
+        for name, val in (
+            ("WAREHOUSE_HOST", host),
+            ("WAREHOUSE_DB", dbname),
+            ("WAREHOUSE_USER", user),
+            ("WAREHOUSE_PASSWORD", password),
+        )
+        if not val
+    ]
+    if missing:
+        raise DatabaseConfigError(
+            "Missing database configuration ("
+            + ", ".join(missing)
+            + "). Configure [database] in Streamlit Secrets or environment variables."
+        )
+
+    try:
+        port_int = int(str(port))
+        if not (1 <= port_int <= 65535):
+            raise ValueError
+    except ValueError as exc:
+        raise DatabaseConfigError("WAREHOUSE_PORT must be a valid TCP port between 1 and 65535.") from exc
+
+    default_ssl = "prefer" if host in ("warehouse", "localhost", "127.0.0.1") else "require"
+    if secret_db:
+        sslmode = str(secret_db.get("WAREHOUSE_SSLMODE") or default_ssl).strip()
+    else:
+        sslmode = _get("WAREHOUSE_SSLMODE", default_ssl)
+
+    return {
+        "host": host,
+        "port": str(port_int),
+        "dbname": dbname,
+        "user": user,
+        "password": password,
+        "sslmode": sslmode or default_ssl,
+    }
+
+
+def _safe_error_message(exc: Exception) -> str:
+    """Return a user-facing error message without exposing credentials or connection URIs."""
+    if isinstance(exc, DatabaseConfigError):
+        return str(exc)
+    return (
+        f"Database query failed ({type(exc).__name__}). "
+        "Verify database availability, credentials, SSL mode, and published analytics tables."
+    )
+
+
+@st.cache_resource
 def get_engine():
-    host = os.environ.get("WAREHOUSE_HOST", "warehouse")
-    port = os.environ.get("WAREHOUSE_PORT", "5432")
-    dbname = os.environ.get("WAREHOUSE_DB", "aq")
-    user = os.environ["WAREHOUSE_USER"]
-    password = quote_plus(os.environ["WAREHOUSE_PASSWORD"])
-    return create_engine(f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{dbname}")
+    cfg = _read_db_config()
+    user = quote_plus(cfg["user"])
+    password = quote_plus(cfg["password"])
+    connect_args = {"connect_timeout": 10}
+    if cfg["sslmode"]:
+        connect_args["sslmode"] = cfg["sslmode"]
+    return create_engine(
+        f"postgresql+psycopg2://{user}:{password}@{cfg['host']}:{cfg['port']}/{cfg['dbname']}",
+        pool_pre_ping=True,
+        pool_size=3,
+        max_overflow=2,
+        pool_recycle=1800,
+        connect_args=connect_args,
+    )
 
 
 @st.cache_data(ttl=300)
@@ -356,7 +443,11 @@ def render_scale_meter(aqi_value) -> None:
 def render_single_city_detail(city_name: str) -> None:
     """Render Hero card, 6-band scale meter, and last-24h AQI bar chart for one city."""
     st.caption("Current city detail always reflects the latest observed hours up to now (IST), independent of the sidebar date range.")
-    snap_df = load_latest_city_snapshot(city_name)
+    try:
+        snap_df = load_latest_city_snapshot(city_name)
+    except Exception as exc:
+        st.error(_safe_error_message(exc))
+        return
     if snap_df.empty:
         st.warning(f"No observed data up to now is available for {city_name}.")
         return
@@ -436,7 +527,11 @@ def render_single_city_detail(city_name: str) -> None:
     render_scale_meter(row["us_aqi"])
 
     st.subheader(f"Last 24 Hours US AQI — {city_name} (IST)")
-    h24 = load_city_last_24h(city_name)
+    try:
+        h24 = load_city_last_24h(city_name)
+    except Exception as exc:
+        st.error(_safe_error_message(exc))
+        return
     valid_h24 = h24.dropna(subset=["us_aqi"]).copy()
     if valid_h24.empty:
         st.info(f"No hourly US AQI readings available in the last 24 hours for {city_name}.")
@@ -532,7 +627,11 @@ def render_aqi_calendar(city_name: str, today_ist: dt.date) -> None:
             key="aqi_calendar_month",
         )
 
-    cal_df = load_city_month_calendar(city_name, selected_month.year, selected_month.month)
+    try:
+        cal_df = load_city_month_calendar(city_name, selected_month.year, selected_month.month)
+    except Exception as exc:
+        st.error(_safe_error_message(exc))
+        return
     day_avg_map = {}
     if not cal_df.empty:
         for _, rec in cal_df.iterrows():
@@ -597,7 +696,11 @@ def render_multi_city_overview(city_names: tuple[str, ...]) -> None:
     """Render 'Cities at a glance' cards sorted worst current AQI first."""
     st.subheader("Cities at a glance")
     st.caption("Current city cards show the latest observed hour up to now (IST), sorted worst AQI first, independent of the sidebar date range.")
-    snap_df = load_multi_city_latest(city_names)
+    try:
+        snap_df = load_multi_city_latest(city_names)
+    except Exception as exc:
+        st.error(_safe_error_message(exc))
+        return
     if snap_df.empty:
         st.info("No observed city data available up to now.")
         return
@@ -638,7 +741,7 @@ st.title("India Air Quality Pipeline Dashboard")
 try:
     meta = load_metadata()
 except Exception as exc:
-    st.error(f"Could not read published analytics data: {exc}")
+    st.error(_safe_error_message(exc))
     st.stop()
 
 if meta["cities"].empty or meta["min_date"] is None:
@@ -694,7 +797,7 @@ try:
     hourly_df = load_hourly(tuple(selected_cities), start_date, end_date)
     daily_df = load_daily(tuple(selected_cities), start_date, end_date)
 except Exception as exc:
-    st.error(f"Failed to load dashboard metrics: {exc}")
+    st.error(_safe_error_message(exc))
     st.stop()
 
 if hourly_df.empty or daily_df.empty:

@@ -19,6 +19,14 @@ flowchart LR
     DB --> UI["Streamlit Dashboard (:8501)"]
 ```
 
+## Technology Stack
+
+- **Ingestion & Orchestration**: Python 3.13, Apache Airflow `3.4.0` (`CeleryExecutor`, `PostgresHook`, `BashOperator`), Open-Meteo Air Quality API
+- **Storage & Warehouse**: PostgreSQL 16 (local Docker `warehouse` or managed cloud PostgreSQL such as Neon)
+- **Transformations & Data Quality**: dbt Core `1.12.7` + `dbt-postgres 1.11.0` (isolated in `/opt/dbt_venv`)
+- **Visualization**: Streamlit, Pandas, SQLAlchemy, `psycopg2-binary`, Altair
+- **Infrastructure**: Docker & Docker Compose
+
 ## Prerequisites
 
 - Docker Desktop (Docker Compose v2.14.0+ and at least 4 GB RAM allocated to Docker)
@@ -67,6 +75,9 @@ aq-pipeline/
     publish.py             # Anomaly check + atomic schema swap publish
   sql/
     init_warehouse.sql     # Schemas (raw, staging, analytics_candidate, analytics, ops) & tables
+    setup_readonly_role.sql # Least-privilege dashboard_reader role for cloud dashboard
+  .streamlit/
+    secrets.toml.example   # Streamlit Secrets template for cloud deployment
   dbt/
     dbt_project.yml
     profiles.yml
@@ -121,6 +132,66 @@ The Streamlit dashboard (`http://localhost:8501`, [dashboard/app.py](dashboard/a
 | `151–200` | Unhealthy | Red (`#EF4444`) |
 | `201–300` | Severe | Purple (`#9333EA`) |
 | `301+` | Hazardous | Maroon (`#7F1D1D`) |
+
+## PostgreSQL & dbt Execution
+
+### Local vs. Cloud Warehouse Configuration
+Connection settings default to the local Docker `warehouse` service (`WAREHOUSE_HOST=warehouse`, `WAREHOUSE_PORT=5432`, `WAREHOUSE_DB=aq`, `WAREHOUSE_SSLMODE=prefer`), configured via `.env` (for Airflow/dbt/Docker) or `[database]` in Streamlit Secrets.
+
+- Initialize schemas and tables on a fresh database:
+  ```bash
+  psql "$DATABASE_URL" -f sql/init_warehouse.sql
+  ```
+- Create the least-privilege read-only role (`dashboard_reader`) for the public dashboard (replace the placeholder password first):
+  ```bash
+  psql "$DATABASE_URL" -f sql/setup_readonly_role.sql
+  ```
+
+### Running dbt Manually
+```bash
+docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt debug --project-dir . --profiles-dir .'
+docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt source freshness --project-dir . --profiles-dir .'
+docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir .'
+```
+
+### Starting Only the Streamlit Dashboard Locally
+- Via Docker Compose: `docker compose up -d --build dashboard` (served at `http://localhost:8501`).
+- Directly in a local Python virtualenv (with `WAREHOUSE_*` env vars set): `streamlit run dashboard/app.py`.
+
+## Streamlit Community Cloud Deployment
+
+### Cloud Architecture
+Streamlit Community Cloud hosts the public read-only dashboard (`dashboard/app.py`) reading from a managed **Neon PostgreSQL** database (`sslmode=require`) using the `dashboard_reader` role. Airflow + dbt write to the same Cloud PostgreSQL database whenever your local Docker stack (or future cloud runner) runs; published data stays available 24/7 in Cloud PostgreSQL even when Airflow is stopped.
+
+### Cloud Database Requirements (Neon Free Tier)
+- IPv4-accessible PostgreSQL 16 endpoint with TLS (`sslmode=require`).
+- Sufficient storage for batch air quality history (`144` rows/day; ~`<10 MB`/year vs. Neon's `1 GB` free storage limit).
+- Run `sql/init_warehouse.sql` once, then `sql/setup_readonly_role.sql` (with a strong password) so `dashboard_reader` has `SELECT` on `analytics` and `ops.publish_log` only.
+- To point local Airflow + dbt at Neon, set `WAREHOUSE_HOST`, `WAREHOUSE_PORT=5432`, `WAREHOUSE_DB`, `WAREHOUSE_USER`, `WAREHOUSE_PASSWORD`, and `WAREHOUSE_SSLMODE=require` in `.env`, then run `docker compose up -d` and execute the DAG.
+
+### Deployment Settings & Streamlit Secrets
+1. Go to [share.streamlit.io](https://share.streamlit.io) and create a new app:
+   - **Repository**: `pratiiik-web/Orchestrated-Batch-Air-Quality-Pipeline`
+   - **Branch**: `master`
+   - **Main file path**: `dashboard/app.py` (uses `dashboard/requirements.txt`)
+2. Under **App settings → Secrets**, paste (see `.streamlit/secrets.toml.example`):
+   ```toml
+   [database]
+   WAREHOUSE_HOST = "your-neon-host.aws.neon.tech"
+   WAREHOUSE_PORT = "5432"
+   WAREHOUSE_DB = "aq"
+   WAREHOUSE_USER = "dashboard_reader"
+   WAREHOUSE_PASSWORD = "your-readonly-password"
+   WAREHOUSE_SSLMODE = "require"
+   ```
+
+## Troubleshooting
+
+- **`Missing database configuration` in Streamlit**: Ensure `[database]` is set in Streamlit Cloud **Secrets** (or `WAREHOUSE_USER` / `WAREHOUSE_PASSWORD` in `.env` locally).
+- **SSL or connection error on Cloud Postgres**: Verify `WAREHOUSE_SSLMODE = "require"`, confirm the host is reachable over IPv4, and ensure `dashboard_reader` has `USAGE` on `analytics` and `ops` and `SELECT` on `analytics.*` and `ops.publish_log`.
+- **Dashboard shows "No published data found"**: Run `sql/init_warehouse.sql` and complete at least one successful Airflow DAG run (`check_source` through `publish`) against that database.
+- **Neon cold-start timeout**: Neon suspends compute after 5 minutes of idle time; `pool_pre_ping=True` and `connect_timeout=10` automatically wake and reconnect on refresh.
+- **Date gap failure (`fct_no_missing_days`) during catch-up**: Ensure `raw.air_quality_hourly` has contiguous UTC days from `start_date` before unpausing `aq_daily_pipeline`.
 
 ## Running Tests
 

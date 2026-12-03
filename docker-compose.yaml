@@ -77,11 +77,15 @@ x-airflow-common:
     # The following line can be used to set a custom config file, stored in the local config folder
     AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
     PYTHONPATH: /opt/airflow/include
+    WAREHOUSE_HOST: ${WAREHOUSE_HOST:-warehouse}
+    WAREHOUSE_PORT: ${WAREHOUSE_PORT:-5432}
+    WAREHOUSE_DB: ${WAREHOUSE_DB:-aq}
     WAREHOUSE_USER: ${WAREHOUSE_USER}
     WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD}
+    WAREHOUSE_SSLMODE: ${WAREHOUSE_SSLMODE:-prefer}
     AQ_API_URL: ${AQ_API_URL:-https://air-quality-api.open-meteo.com/v1/air-quality}
     DBT_BREAK_TEST: ${DBT_BREAK_TEST:-no}
-    AIRFLOW_CONN_WAREHOUSE: postgresql://${WAREHOUSE_USER}:${WAREHOUSE_PASSWORD}@warehouse:5432/aq
+    AIRFLOW_CONN_WAREHOUSE: postgresql://${WAREHOUSE_USER}:${WAREHOUSE_PASSWORD}@${WAREHOUSE_HOST:-warehouse}:${WAREHOUSE_PORT:-5432}/${WAREHOUSE_DB:-aq}?sslmode=${WAREHOUSE_SSLMODE:-prefer}
   volumes:
     - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
@@ -145,9 +149,10 @@ services:
     environment:
       WAREHOUSE_USER: ${WAREHOUSE_USER}
       WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD}
-      WAREHOUSE_HOST: warehouse
-      WAREHOUSE_PORT: "5432"
-      WAREHOUSE_DB: aq
+      WAREHOUSE_HOST: ${WAREHOUSE_HOST:-warehouse}
+      WAREHOUSE_PORT: ${WAREHOUSE_PORT:-5432}
+      WAREHOUSE_DB: ${WAREHOUSE_DB:-aq}
+      WAREHOUSE_SSLMODE: ${WAREHOUSE_SSLMODE:-prefer}
     depends_on:
       warehouse:
         condition: service_healthy

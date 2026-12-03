@@ -3,10 +3,11 @@ aq_pipeline:
   outputs:
     candidate:
       type: postgres
-      host: warehouse
-      port: 5432
-      dbname: aq
+      host: "{{ env_var('WAREHOUSE_HOST', 'warehouse') }}"
+      port: "{{ env_var('WAREHOUSE_PORT', '5432') | int }}"
+      dbname: "{{ env_var('WAREHOUSE_DB', 'aq') }}"
       schema: analytics_candidate
       user: "{{ env_var('WAREHOUSE_USER') }}"
       password: "{{ env_var('WAREHOUSE_PASSWORD') }}"
+      sslmode: "{{ env_var('WAREHOUSE_SSLMODE', 'prefer') }}"
       threads: 2
