@@ -1,6 +1,8 @@
 # Orchestrated Batch Air Quality Pipeline
 
-An idempotent, fail-closed batch data engineering pipeline that ingests hourly air quality forecasts/model estimates for six Indian cities (`Pune`, `Mumbai`, `Delhi`, `Bengaluru`, `Chennai`, `Kolkata`) from the Open-Meteo Air Quality API, validates and loads them into PostgreSQL, transforms and tests them into a star schema using dbt Core, and atomically publishes verified data to a Streamlit dashboard via Apache Airflow.
+**Live Dashboard:** https://orchestrated-batch-air-quality-pipeline-k6xzukpyieexn4nbmkczrh.streamlit.app/
+
+An idempotent, fail-closed batch data engineering pipeline that ingests hourly air quality data for six Indian cities (`Pune`, `Mumbai`, `Delhi`, `Bengaluru`, `Chennai`, `Kolkata`) from the Open-Meteo Air Quality API (Copernicus CAMS ENSEMBLE model data), validates and loads it into PostgreSQL (local Docker or Neon Cloud), transforms and tests it into a star schema with dbt Core, atomically publishes verified marts via Apache Airflow, and serves a live read-only Streamlit dashboard.
 
 ## Architecture
 
@@ -15,112 +17,86 @@ flowchart LR
     G4 --> G5["7. dbt_build: staging + marts + tests (Gate)"]
     G5 --> G6["8. anomaly_check (Gate)"]
     G6 --> P["9. publish (Atomic schema swap)"]
-    P --> DB["analytics schema"]
-    DB --> UI["Streamlit Dashboard (:8501)"]
+    P --> DB["PostgreSQL / Neon (analytics schema)"]
+    DB --> CloudUI["Streamlit Community Cloud (dashboard_reader)"]
+    DB --> LocalUI["Local Streamlit (:8501)"]
 ```
+
+- **Orchestration & Ingestion:** Apache Airflow (`CeleryExecutor`) runs `aq_daily_pipeline` with 9 tasks, 6 sequential quality gates, and IPv4-pinned TLS connections for managed cloud warehouses.
+- **Warehouse & Publishing:** Raw hourly rows land in `raw.air_quality_hourly`. dbt builds views in `staging` and candidate tables in `analytics_candidate`. Only after every gate passes does `publish` atomically swap `analytics_candidate` into `analytics` and log the release in `ops.publish_log`.
+- **Cloud Visualization:** The public dashboard on Streamlit Community Cloud connects read-only over TLS (`sslmode=require`) to **Neon PostgreSQL** as the least-privilege `dashboard_reader` role (`SELECT` on `analytics` and `ops.publish_log` only).
 
 ## Technology Stack
 
-- **Ingestion & Orchestration**: Python 3.13, Apache Airflow `3.4.0` (`CeleryExecutor`, `PostgresHook`, `BashOperator`), Open-Meteo Air Quality API
-- **Storage & Warehouse**: PostgreSQL 16 (local Docker `warehouse` or managed cloud PostgreSQL such as Neon)
-- **Transformations & Data Quality**: dbt Core `1.12.7` + `dbt-postgres 1.11.0` (isolated in `/opt/dbt_venv`)
-- **Visualization**: Streamlit, Pandas, SQLAlchemy, `psycopg2-binary`, Altair
-- **Infrastructure**: Docker & Docker Compose
-
-## Prerequisites
-
-- Docker Desktop (Docker Compose v2.14.0+ and at least 4 GB RAM allocated to Docker)
-- Git
-- Internet access to `air-quality-api.open-meteo.com` (no API key required)
-
-## Run It in 5 Commands
-
-1. Configure local environment variables:
-   ```bash
-   cp .env.example .env
-   ```
-   *(Edit `.env` to set a Fernet key and `WAREHOUSE_PASSWORD` if desired.)*
-2. Build the custom Airflow + dbt + dashboard images:
-   ```bash
-   docker compose build
-   ```
-3. Initialize Airflow metadata database and default admin user (`airflow` / `airflow`):
-   ```bash
-   docker compose up airflow-init
-   ```
-4. Start Airflow, PostgreSQL warehouse, Redis, and Streamlit dashboard:
-   ```bash
-   docker compose up -d
-   ```
-5. Run a daily DAG execution for one UTC date (or enable `aq_daily_pipeline` in Airflow UI at `http://localhost:8080`):
-   ```bash
-   docker compose exec airflow-scheduler airflow dags test aq_daily_pipeline 2026-11-30
-   ```
-   Open Airflow at `http://localhost:8080` (`airflow` / `airflow`) and the Streamlit dashboard at `http://localhost:8501`.
+- **Orchestration & Ingestion:** Python 3.13, Apache Airflow `3.4.0` (`CeleryExecutor`, `PostgresHook`, `BashOperator`), `requests`, Open-Meteo Air Quality API
+- **Warehouse:** PostgreSQL 16 (local Docker `warehouse` or managed **Neon PostgreSQL** over TLS)
+- **Transformations & Data Quality:** dbt Core `1.12.7` + `dbt-postgres 1.11.0` (isolated in `/opt/dbt_venv`)
+- **Dashboard:** Streamlit, Pandas, SQLAlchemy, `psycopg2-binary`, Altair
+- **Infrastructure & Testing:** Docker, Docker Compose, `pytest`
 
 ## Folder Layout
 
 ```text
 aq-pipeline/
-  docker-compose.yaml      # Airflow 3.4.0 services, warehouse Postgres, dashboard
-  Dockerfile               # Airflow image + /opt/dbt_venv (dbt-core<2 + dbt-postgres)
-  requirements.txt         # requests, pytest for Airflow tasks
-  .env.example             # Environment variable template
-  dags/
-    aq_daily_pipeline.py   # 9-task daily DAG with 6 fail-closed gates
-  include/aq/
-    extract.py             # API contract check and landing JSON extraction
-    validate.py            # Multi-error landing file validation
-    load.py                # Transactional upsert into raw + reconciliation
-    publish.py             # Anomaly check + atomic schema swap publish
-  sql/
-    init_warehouse.sql     # Schemas (raw, staging, analytics_candidate, analytics, ops) & tables
-    setup_readonly_role.sql # Least-privilege dashboard_reader role for cloud dashboard
+  docker-compose.yaml            # Airflow 3.4.0 stack, Redis, local warehouse, dashboard
+  Dockerfile                     # Airflow image + /opt/dbt_venv (dbt-core + dbt-postgres)
+  requirements.txt               # Python dependencies for Airflow tasks and unit tests
+  .env.example                   # Environment template for local Docker and Neon warehouse
   .streamlit/
-    secrets.toml.example   # Streamlit Secrets template for cloud deployment
+    secrets.toml.example         # Streamlit Secrets template for cloud deployment
+  dags/
+    aq_daily_pipeline.py         # 9-task daily DAG with 6 fail-closed gates
+  include/aq/
+    db.py                        # Shared PostgresHook helper with IPv4 hostaddr + timeout
+    extract.py                   # API contract check and landing JSON extraction
+    validate.py                  # Multi-error landing file validation
+    load.py                      # Transactional upsert into raw + row reconciliation
+    publish.py                   # Anomaly check + atomic schema swap publish
+  sql/
+    init_warehouse.sql           # Schemas (raw, staging, analytics_candidate, analytics, ops) & tables
+    setup_readonly_role.sql      # Least-privilege dashboard_reader role for public dashboard
   dbt/
     dbt_project.yml
-    profiles.yml
-    seeds/cities.csv       # 6 monitored Indian cities
+    profiles.yml                 # Parameterized env_var() connection with TLS + connect_timeout
+    seeds/cities.csv             # 6 monitored Indian cities
     macros/generate_schema_name.sql
     models/sources.yml
     models/staging/stg_air_quality_hourly.sql
-    models/marts/          # dim_city, fct_air_quality_hourly, mart_daily_city_aqi, schema.yml
-    tests/                 # Singular tests + break_switch.sql
+    models/marts/                # dim_city, fct_air_quality_hourly, mart_daily_city_aqi, schema.yml
+    tests/                       # Singular tests (missing days, complete days, ranges, break_switch)
   dashboard/
-    app.py                 # Streamlit dashboard (city detail, overview, calendar, 5-question charts)
+    app.py                       # Read-only Streamlit dashboard (Secrets + env fallback, IPv4 TLS)
     Dockerfile
     requirements.txt
-  tests/                   # pytest unit tests for include/aq
+  tests/                         # pytest unit tests (db, extract, validate, load, publish)
   scripts/
-    failure_demo.md        # Live 5-minute failure demonstration runbook
+    failure_demo.md              # Live 5-minute failure demonstration runbook
   docs/
-    design_decisions.md    # Architectural decision records
+    design_decisions.md          # Architectural decision records
 ```
 
 ## Quality Gates
 
-Every DAG run passes through six sequential gates before `publish` swaps `analytics_candidate` into `analytics`:
+Every run of `aq_daily_pipeline` passes through six sequential gates before `publish` exposes new tables in `analytics`:
 
-1. **`check_source`**: Calls Open-Meteo for the first city and verifies `hourly.time` and all 7 expected variables exist.
-2. **`validate_extract`**: Checks every city file parses as JSON, has all 24 exact UTC hours of the target date, matching array lengths, at most 3 nulls per variable, and plausible value ranges (`pm10`/`pm2_5` in `[0, 1000]`, `us_aqi` in `[0, 500]`, gases `>= 0`).
-3. **`reconcile_raw`**: Verifies `raw.air_quality_hourly` row count for the UTC day equals `len(cities) * 24` and matches landing file counts.
-4. **`dbt_source_freshness`**: Fails if `raw.air_quality_hourly.loaded_at` exceeds the freshness threshold (warn 36h, error 48h).
-5. **`dbt_build` (generic + singular tests)**: Enforces `not_null`, `unique`, `relationships`, `accepted_values`, no duplicate city-hours, value ranges, no missing IST days, complete middle IST days (`24` hours), and the `DBT_BREAK_TEST` switch.
+1. **`check_source`**: Queries Open-Meteo for the first city and verifies `hourly.time` and all 7 pollutant/AQI variables exist.
+2. **`validate_extract`**: Validates JSON parsing, exact 24 UTC hours for the target date, matching array lengths, `<= 3` nulls per variable, and plausible value ranges (`pm10`/`pm2_5` in `[0, 1000]`, `us_aqi` in `[0, 500]`, gases `>= 0`).
+3. **`reconcile_raw`**: Confirms `raw.air_quality_hourly` count for the UTC day matches `len(cities) * 24` and the landing JSON counts.
+4. **`dbt_source_freshness`**: Enforces freshness on `raw.air_quality_hourly.loaded_at` (warn at 36h, error at 48h).
+5. **`dbt_build`**: Runs staging/mart models and 11 dbt tests (`not_null`, `unique`, `relationships`, `accepted_values`, `fct_no_duplicate_hours`, `fct_value_ranges`, `fct_no_missing_days`, `fct_complete_days`, and `break_switch`).
 6. **`anomaly_check`**: Blocks publish if candidate `fct_air_quality_hourly` has fewer rows or an older max `observed_at_utc` than the currently published `analytics` schema.
 
-## Dashboard
+## Dashboard Overview
 
-The Streamlit dashboard (`http://localhost:8501`, [dashboard/app.py](dashboard/app.py)) is read-only against the published `analytics` schema (plus `ops.publish_log` for the last-published timestamp). All timestamps are displayed in IST, and current readings filter `observed_at_utc <= now()` so future forecast hours are never shown as current.
+The dashboard ([live link](https://orchestrated-batch-air-quality-pipeline-k6xzukpyieexn4nbmkczrh.streamlit.app/) or `http://localhost:8501` locally) reads only published `analytics` tables and `ops.publish_log`. All timestamps are converted from UTC to IST, and current metrics filter `observed_at_utc <= now()` so future forecast hours are never displayed as current readings.
 
-- **Multi-city view (2+ cities selected)**: Displays a **Cities at a glance** card grid sorted worst current US AQI first, showing current AQI, band label, PM2.5, and observation time.
-- **Single-city detail view (1 city selected)**:
-  - **Hero card**: Current US AQI, coloured band badge, PM2.5, PM10, `Last updated <time> IST`, and pollutant tiles (`CO`, `NO2`, `SO2`, `O3`).
-  - **Scale meter**: 6-band US AQI bar (`0`, `50`, `100`, `150`, `200`, `300`, `301+`) with a marker at the current AQI.
-  - **Last 24 Hours chart**: Hourly US AQI bars up to `now` coloured by band, with 24h min/max badges and IST hours.
-  - **Monthly AQI Calendar**: Sun–Sat month grid showing each IST day's mean hourly US AQI (`"--"` for missing or future days), month selector (current and previous month), and band legend.
-- **Empty selection (0 cities)**: Displays a friendly prompt to select at least one city.
-- **5 Business-Question Charts** (filtered by the sidebar date range, defaulting to the last 7 days): worst city average PM2.5 (`Q1`), hourly PM2.5 pattern (`Q2`), hours above AQI 100 (`Q3`), daily PM2.5 trend (`Q4`), and weekday vs. weekend comparison (`Q5`).
+- **Multi-city overview (2+ cities):** **Cities at a glance** card grid sorted worst current US AQI first, showing AQI badge, category, PM2.5, and latest observation time.
+- **Single-city detail (1 city):**
+  - **Hero card:** Current US AQI, coloured band badge, PM2.5, PM10, `Last updated <time> IST`, and pollutant tiles (`CO`, `NO2`, `SO2`, `O3`).
+  - **Scale meter:** 6-band horizontal US AQI meter (`0`, `50`, `100`, `150`, `200`, `300`, `301+`) with current AQI marker.
+  - **Last 24 Hours chart:** Band-coloured hourly US AQI bars up to `now` with 24h min/max badges.
+  - **Monthly AQI Calendar:** Sun–Sat IST calendar grid showing daily mean US AQI (`"--"` for missing or future dates).
+- **Business-Question Analytics (`Q1`–`Q5`):** Filtered by the sidebar date range (defaulting to the last 7 days): worst average PM2.5 by city (`Q1`), hourly PM2.5 pattern in IST (`Q2`), hours above US AQI 100 (`Q3`), daily PM2.5 trend (`Q4`), and weekday vs. weekend PM2.5 comparison (`Q5`).
 
 ### US AQI Band Table
 
@@ -133,83 +109,98 @@ The Streamlit dashboard (`http://localhost:8501`, [dashboard/app.py](dashboard/a
 | `201–300` | Severe | Purple (`#9333EA`) |
 | `301+` | Hazardous | Maroon (`#7F1D1D`) |
 
-## PostgreSQL & dbt Execution
+## Quickstart (Local Docker Compose)
 
-### Local vs. Cloud Warehouse Configuration
-Connection settings default to the local Docker `warehouse` service (`WAREHOUSE_HOST=warehouse`, `WAREHOUSE_PORT=5432`, `WAREHOUSE_DB=aq`, `WAREHOUSE_SSLMODE=prefer`), configured via `.env` (for Airflow/dbt/Docker) or `[database]` in Streamlit Secrets.
+1. Create your local environment file from `.env.example` (set `FERNET_KEY` and warehouse settings):
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   For a purely local Docker Postgres warehouse, set:
+   ```dotenv
+   WAREHOUSE_HOST=warehouse
+   WAREHOUSE_PORT=5432
+   WAREHOUSE_DB=aq
+   WAREHOUSE_USER=aq_user
+   WAREHOUSE_PASSWORD=replace-with-password
+   WAREHOUSE_SSLMODE=prefer
+   ```
+2. Build the Airflow, dbt, and dashboard images:
+   ```powershell
+   docker compose build
+   ```
+3. Initialize Airflow metadata and the default admin user (`airflow` / `airflow`):
+   ```powershell
+   docker compose up airflow-init
+   ```
+4. Start the full stack:
+   ```powershell
+   docker compose up -d
+   ```
+5. Run the pipeline for a UTC date (or trigger `aq_daily_pipeline` in Airflow at `http://localhost:8080`):
+   ```powershell
+   docker compose exec airflow-scheduler airflow dags test aq_daily_pipeline 2026-12-03
+   ```
+   - Airflow UI: `http://localhost:8080`
+   - Local Dashboard: `http://localhost:8501`
 
-- Initialize schemas and tables on a fresh database:
-  ```bash
-  psql "$DATABASE_URL" -f sql/init_warehouse.sql
-  ```
-- Create the least-privilege read-only role (`dashboard_reader`) for the public dashboard (replace the placeholder password first):
-  ```bash
-  psql "$DATABASE_URL" -f sql/setup_readonly_role.sql
-  ```
+## Cloud Deployment (Neon PostgreSQL + Streamlit Community Cloud)
 
-### Running dbt Manually
-```bash
-docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt debug --project-dir . --profiles-dir .'
-docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt source freshness --project-dir . --profiles-dir .'
-docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir .'
-```
+### 1. Prepare Neon PostgreSQL
 
-### Starting Only the Streamlit Dashboard Locally
-- Via Docker Compose: `docker compose up -d --build dashboard` (served at `http://localhost:8501`).
-- Directly in a local Python virtualenv (with `WAREHOUSE_*` env vars set): `streamlit run dashboard/app.py`.
+1. Create a PostgreSQL 16 project in Neon and open the **Neon SQL Editor**.
+2. Execute [sql/init_warehouse.sql](sql/init_warehouse.sql) to create schemas (`raw`, `staging`, `analytics`, `analytics_candidate`, `ops`) and base tables.
+3. Update the placeholder password in [sql/setup_readonly_role.sql](sql/setup_readonly_role.sql) and execute it to provision `dashboard_reader` with `SELECT` on `analytics`, `analytics_candidate`, and `ops.publish_log` only (including `ALTER DEFAULT PRIVILEGES` so permissions survive schema swaps).
+4. Point `.env` to your Neon owner credentials (`WAREHOUSE_HOST`, `WAREHOUSE_PORT=5432`, `WAREHOUSE_DB=neondb`, `WAREHOUSE_USER`, `WAREHOUSE_PASSWORD`, `WAREHOUSE_SSLMODE=require`), run `docker compose up -d`, and run/trigger `aq_daily_pipeline` to populate Neon.
 
-## Streamlit Community Cloud Deployment
+### 2. Deploy on Streamlit Community Cloud
 
-### Cloud Architecture
-Streamlit Community Cloud hosts the public read-only dashboard (`dashboard/app.py`) reading from a managed **Neon PostgreSQL** database (`sslmode=require`) using the `dashboard_reader` role. Airflow + dbt write to the same Cloud PostgreSQL database whenever your local Docker stack (or future cloud runner) runs; published data stays available 24/7 in Cloud PostgreSQL even when Airflow is stopped.
-
-### Cloud Database Requirements (Neon Free Tier)
-- IPv4-accessible PostgreSQL 16 endpoint with TLS (`sslmode=require`).
-- Sufficient storage for batch air quality history (`144` rows/day; ~`<10 MB`/year vs. Neon's `1 GB` free storage limit).
-- Run `sql/init_warehouse.sql` once, then `sql/setup_readonly_role.sql` (with a strong password) so `dashboard_reader` has `SELECT` on `analytics` and `ops.publish_log` only.
-- To point local Airflow + dbt at Neon, set `WAREHOUSE_HOST`, `WAREHOUSE_PORT=5432`, `WAREHOUSE_DB`, `WAREHOUSE_USER`, `WAREHOUSE_PASSWORD`, and `WAREHOUSE_SSLMODE=require` in `.env`, then run `docker compose up -d` and execute the DAG.
-
-### Deployment Settings & Streamlit Secrets
-1. Go to [share.streamlit.io](https://share.streamlit.io) and create a new app:
-   - **Repository**: `pratiiik-web/Orchestrated-Batch-Air-Quality-Pipeline`
-   - **Branch**: `master`
-   - **Main file path**: `dashboard/app.py` (uses `dashboard/requirements.txt`)
-2. Under **App settings → Secrets**, paste (see `.streamlit/secrets.toml.example`):
+1. Open [share.streamlit.io](https://share.streamlit.io) and create an app:
+   - **Repository:** `pratiiik-web/Orchestrated-Batch-Air-Quality-Pipeline`
+   - **Branch:** `master`
+   - **Main file path:** `dashboard/app.py` (uses `dashboard/requirements.txt`)
+2. Under **Settings → Secrets**, configure `[database]` using your `dashboard_reader` credentials (see [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example)):
    ```toml
    [database]
    WAREHOUSE_HOST = "your-neon-host.aws.neon.tech"
    WAREHOUSE_PORT = "5432"
-   WAREHOUSE_DB = "aq"
+   WAREHOUSE_DB = "neondb"
    WAREHOUSE_USER = "dashboard_reader"
    WAREHOUSE_PASSWORD = "your-readonly-password"
    WAREHOUSE_SSLMODE = "require"
    ```
 
+**Live Deployed App:** https://orchestrated-batch-air-quality-pipeline-k6xzukpyieexn4nbmkczrh.streamlit.app/
+
+## Running Tests & Manual dbt Commands
+
+- **Python unit tests (`pytest`):**
+  ```powershell
+  docker compose exec airflow-worker python -m pytest /opt/airflow/tests -q
+  ```
+- **DAG import validation:**
+  ```powershell
+  docker compose exec airflow-scheduler airflow dags list-import-errors
+  ```
+- **Manual dbt commands:**
+  ```powershell
+  docker compose exec airflow-scheduler bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt debug --project-dir . --profiles-dir ."
+  docker compose exec airflow-scheduler bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt source freshness --project-dir . --profiles-dir ."
+  docker compose exec airflow-scheduler bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir ."
+  ```
+- **dbt break-switch proof (must fail and skip `mart_daily_city_aqi`):**
+  ```powershell
+  docker compose exec -e DBT_BREAK_TEST=yes airflow-scheduler bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir ."
+  ```
+
 ## Troubleshooting
 
-- **`Missing database configuration` in Streamlit**: Ensure `[database]` is set in Streamlit Cloud **Secrets** (or `WAREHOUSE_USER` / `WAREHOUSE_PASSWORD` in `.env` locally).
-- **SSL or connection error on Cloud Postgres**: Verify `WAREHOUSE_SSLMODE = "require"`, confirm the host is reachable over IPv4, and ensure `dashboard_reader` has `USAGE` on `analytics` and `ops` and `SELECT` on `analytics.*` and `ops.publish_log`.
-- **Dashboard shows "No published data found"**: Run `sql/init_warehouse.sql` and complete at least one successful Airflow DAG run (`check_source` through `publish`) against that database.
-- **Neon cold-start timeout**: Neon suspends compute after 5 minutes of idle time; `pool_pre_ping=True` and `connect_timeout=10` automatically wake and reconnect on refresh.
-- **Date gap failure (`fct_no_missing_days`) during catch-up**: Ensure `raw.air_quality_hourly` has contiguous UTC days from `start_date` before unpausing `aq_daily_pipeline`.
-
-## Running Tests
-
-- **Python unit tests (`pytest`)**:
-  ```bash
-  docker compose exec airflow-scheduler python -m pytest /opt/airflow/tests -q
-  ```
-- **dbt models + tests (normal)**:
-  ```bash
-  docker compose exec airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir .'
-  ```
-- **dbt break-switch proof (must exit non-zero and skip `mart_daily_city_aqi`)**:
-  ```bash
-  docker compose exec -e DBT_BREAK_TEST=yes airflow-scheduler bash -c 'cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt build --project-dir . --profiles-dir .'
-  ```
+- **`Missing database configuration` on Streamlit Cloud:** Ensure `[database]` is present in **App settings → Secrets**, save changes, and reboot the app.
+- **`Database query failed (OperationalError)` on Streamlit Cloud:** Check **Manage app** logs for the sanitized Postgres error. If `password authentication failed for user 'dashboard_reader'` appears, run `ALTER ROLE dashboard_reader WITH PASSWORD '<your-password>';` in Neon SQL Editor to match Secrets.
+- **Dashboard shows "No published data found":** Run [sql/init_warehouse.sql](sql/init_warehouse.sql) and complete at least one full `aq_daily_pipeline` run through `publish`.
+- **Date gap failure (`fct_no_missing_days`):** Ensure `raw.air_quality_hourly` contains contiguous UTC days from the earliest loaded date before unpausing scheduled daily runs.
 
 ## Known Limits
 
-- **Daily batch only**: Processes one UTC day per run (`@daily`); not a streaming pipeline.
-- **Model data, not ground sensors**: Values come from Copernicus CAMS atmospheric model data via Open-Meteo (`Data: Open-Meteo.com, CAMS ENSEMBLE data provider`).
-- **Single-laptop deployment**: Sized for local Docker Compose demonstration (6 cities, 144 rows/day) rather than distributed cluster scale.
+- **Daily batch only:** Processes one UTC day per run (`@daily`); not a streaming pipeline.
+- **Model data, not ground sensors:** Values come from Copernicus CAMS atmospheric model data via Open-Meteo (`Data: Open-Meteo.com, CAMS ENSEMBLE data provider`).
+- **Scope:** Sized for 6 Indian cities (`144` hourly rows/day) to demonstrate production batch orchestration, quality gates, and atomic publishing.
