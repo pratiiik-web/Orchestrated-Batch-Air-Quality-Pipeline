@@ -15,10 +15,10 @@
    - **Alternative**: Write models directly into `analytics` or copy tables one by one.
    - **Reason**: Readers (`dashboard/app.py`) never see half-built or untested tables; if any gate fails, `analytics` remains untouched with the previous good snapshot.
 
-4. **Retries only on extract/network tasks**
-   - **Decision**: Configure retries on `check_source` (2 retries) and `extract` (3 retries with exponential backoff), and `retries=0` on `validate_extract`, `load_raw`, `reconcile_raw`, dbt tasks, `anomaly_check`, and `publish`.
-   - **Alternative**: Apply uniform retries across all tasks.
-   - **Reason**: Transient network glitches can succeed on retry, whereas retrying deterministic validation, reconciliation, or dbt test failures wastes time and cannot fix bad data.
+4. **Retries only where failures can be transient**
+   - **Decision**: Configure retries only on API and database-connection tasks (`check_source` with 2 retries, `extract` with 3 retries and exponential backoff, `load_raw` with 2 retries, and `publish` with 2 retries), and `retries=0` on deterministic gates (`validate_extract`, `reconcile_raw`, `dbt_source_freshness`, `dbt_build`, and `anomaly_check`).
+   - **Alternative**: Apply uniform retries across all tasks or disable retries on database load/publish tasks.
+   - **Reason**: Transient API or database connection blips can succeed on retry and `load_raw` (upsert) and `publish` (single transaction) are safe to retry, whereas retrying deterministic validation, reconciliation, freshness, dbt test, or anomaly gates cannot fix bad data and only delays failure.
 
 5. **dbt in its own virtualenv (`/opt/dbt_venv`)**
    - **Decision**: Install `'dbt-core<2'` and `dbt-postgres` in `/opt/dbt_venv` inside the Airflow image, invoked via `BashOperator`.

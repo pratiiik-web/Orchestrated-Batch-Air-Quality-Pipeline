@@ -36,3 +36,10 @@ models:
 
   - name: mart_daily_city_aqi
     description: Daily IST summary of average/max PM2.5, US AQI, and unhealthy hours per city.
+    columns:
+      - name: city_id
+        data_tests:
+          - not_null
+      - name: observed_date_ist
+        data_tests:
+          - not_null

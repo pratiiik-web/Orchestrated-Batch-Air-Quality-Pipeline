@@ -24,7 +24,7 @@ flowchart LR
 
 - **Orchestration & Ingestion:** Apache Airflow (`CeleryExecutor`) runs `aq_daily_pipeline` with 9 tasks, 6 sequential quality gates, and IPv4-pinned TLS connections for managed cloud warehouses.
 - **Warehouse & Publishing:** Raw hourly rows land in `raw.air_quality_hourly`. dbt builds views in `staging` and candidate tables in `analytics_candidate`. Only after every gate passes does `publish` atomically swap `analytics_candidate` into `analytics` and log the release in `ops.publish_log`.
-- **Cloud Visualization:** The public dashboard on Streamlit Community Cloud connects read-only over TLS (`sslmode=require`) to **Neon PostgreSQL** as the least-privilege `dashboard_reader` role (`SELECT` on `analytics` and `ops.publish_log` only).
+- **Cloud Visualization:** The public dashboard on Streamlit Community Cloud connects read-only over TLS (`sslmode=require`) to **Neon PostgreSQL** as the least-privilege `dashboard_reader` role (`SELECT` on `analytics`, `analytics_candidate`—since the two schemas swap names on `publish`—and `ops.publish_log` only).
 
 ## Technology Stack
 
@@ -98,6 +98,8 @@ The dashboard ([live link](https://orchestrated-batch-air-quality-pipeline-k6xzu
   - **Monthly AQI Calendar:** Sun–Sat IST calendar grid showing daily mean US AQI (`"--"` for missing or future dates).
 - **Business-Question Analytics (`Q1`–`Q5`):** Filtered by the sidebar date range (defaulting to the last 7 days): worst average PM2.5 by city (`Q1`), hourly PM2.5 pattern in IST (`Q2`), hours above US AQI 100 (`Q3`), daily PM2.5 trend (`Q4`), and weekday vs. weekend PM2.5 comparison (`Q5`).
 
+The dashboard shows simplified band names (`Poor`, `Severe`) for the same US AQI thresholds that dbt labels `"Unhealthy for Sensitive Groups"` and `"Very Unhealthy"`.
+
 ### US AQI Band Table
 
 | US AQI Range | Category | Colour |
@@ -141,6 +143,7 @@ The dashboard ([live link](https://orchestrated-batch-air-quality-pipeline-k6xzu
    docker compose exec airflow-scheduler airflow dags test aq_daily_pipeline 2026-12-03
    ```
    - Airflow UI: `http://localhost:8080`
+   - Airflow UI on port 8080 uses default local credentials; do not expose it publicly.
    - Local Dashboard: `http://localhost:8501`
 
 ## Cloud Deployment (Neon PostgreSQL + Streamlit Community Cloud)
@@ -198,6 +201,7 @@ The dashboard ([live link](https://orchestrated-batch-air-quality-pipeline-k6xzu
 - **`Database query failed (OperationalError)` on Streamlit Cloud:** Check **Manage app** logs for the sanitized Postgres error. If `password authentication failed for user 'dashboard_reader'` appears, run `ALTER ROLE dashboard_reader WITH PASSWORD '<your-password>';` in Neon SQL Editor to match Secrets.
 - **Dashboard shows "No published data found":** Run [sql/init_warehouse.sql](sql/init_warehouse.sql) and complete at least one full `aq_daily_pipeline` run through `publish`.
 - **Date gap failure (`fct_no_missing_days`):** Ensure `raw.air_quality_hourly` contains contiguous UTC days from the earliest loaded date before unpausing scheduled daily runs.
+- **Blocked `load_raw` / `publish` runs (`depends_on_past`):** With `depends_on_past`, a failed day blocks later `load_raw` and `publish` runs—fix the cause, then clear the failed task in the Airflow UI.
 
 ## Known Limits
 

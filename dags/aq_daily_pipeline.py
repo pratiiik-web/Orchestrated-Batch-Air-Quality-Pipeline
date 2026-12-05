@@ -59,7 +59,7 @@ def aq_daily_pipeline():
         cities = load_cities(CITIES_PATH)
         run_validate_day(landing_dir=LANDING_DIR, cities=cities, day=day)
 
-    @task(retries=2, retry_delay=dt.timedelta(seconds=30))
+    @task(retries=2, retry_delay=dt.timedelta(seconds=30), depends_on_past=True)
     def load_raw():
         ctx = get_current_context()
         day = _interval_utc_date()
@@ -72,7 +72,7 @@ def aq_daily_pipeline():
             run_id=ctx["run_id"],
         )
 
-    @task(retries=2, retry_delay=dt.timedelta(seconds=30))
+    @task(retries=0)
     def reconcile_raw():
         day = _interval_utc_date()
         cities = load_cities(CITIES_PATH)
@@ -86,22 +86,20 @@ def aq_daily_pipeline():
     dbt_source_freshness = BashOperator(
         task_id="dbt_source_freshness",
         bash_command=DBT_CMD_BASE.format(subcommand="source freshness"),
-        retries=2,
-        retry_delay=dt.timedelta(seconds=30),
+        retries=0,
     )
 
     dbt_build = BashOperator(
         task_id="dbt_build",
         bash_command=DBT_CMD_BASE.format(subcommand="build"),
-        retries=2,
-        retry_delay=dt.timedelta(seconds=20),
+        retries=0,
     )
 
     @task(retries=0)
     def anomaly_check():
         run_anomaly_check(conn_id=WAREHOUSE_CONN_ID)
 
-    @task(retries=2, retry_delay=dt.timedelta(seconds=20))
+    @task(retries=2, retry_delay=dt.timedelta(seconds=20), depends_on_past=True)
     def publish():
         ctx = get_current_context()
         run_publish(conn_id=WAREHOUSE_CONN_ID, run_id=ctx["run_id"])
